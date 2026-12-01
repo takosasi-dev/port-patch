@@ -4,7 +4,7 @@ import unittest
 
 from portpatch import ports
 from portpatch.ports import P1, P2, P3, P4, P6, Listen, Perm, Zone
-from portpatch.runner import Runner
+from portpatch.runner import Result, Runner
 from test_updates import FIX, fixture_copy
 
 
@@ -108,6 +108,38 @@ class Judge(unittest.TestCase):
     def test_p6_firewall_down(self):
         ls = [Listen("tcp", "0.0.0.0", 22), Listen("tcp", "127.0.0.1", 80)]
         self.assertEqual((ports.judge(ls, [], False), [li.verdict for li in ls]), ([], [P6, P1]))
+
+
+class Picky(Runner):
+    """fixture を読むが、決めた (キー, sudo の有無) の読みだけ失敗させる。sudo ありのモードのふりをする。"""
+
+    def __init__(self, fail):
+        super().__init__(FIX)
+        self.use_sudo, self.fail = True, fail
+
+    def read(self, key, sudo=False, **params):
+        if (key, sudo) in self.fail:
+            err = "sudo: a password is required" if sudo else "Authorization failed."
+            return Result(["x"], 1, err=err, note="sudo" if sudo else "")
+        return super().read(key, sudo, **params)
+
+
+class SudoFallback(unittest.TestCase):
+    def test_firewalld_reads_retry_with_sudo_one_by_one(self):
+        # --state は一般ユーザーで読めるが、ほかは拒否されるサーバ
+        v = ports.load(Picky({(k, False) for k in ("fw_zones", "fw_zone", "fw_perm", "fw_service")}))
+        self.assertEqual((v.fw, [z.name for z in v.zones], v.unread), ("running", ["public"], []))
+        self.assertEqual([li.verdict for li in v.listens], [P1, P1, P2, P2, P1, P2, P3])
+
+    def test_expired_sudo_still_lists_listeners(self):
+        v = ports.load(Picky({("ss", True)}))
+        self.assertEqual((len(v.listens), v.ss_ok), (7, True))
+        self.assertEqual([p.name for p in v.unused], ["8080/tcp", "8000-8010/udp"])
+
+    def test_unreadable_ss_never_reports_unused(self):
+        v = ports.load(Picky({("ss", True), ("ss", False)}))
+        self.assertEqual((v.listens, v.unused, v.ss_ok, v.fw), ([], [], False, "running"))
+        self.assertIn("待ち受けを読めませんでした", ports.summary_lines(v)[1])
 
 
 class Load(unittest.TestCase):

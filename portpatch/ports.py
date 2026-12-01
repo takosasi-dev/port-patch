@@ -174,10 +174,18 @@ def _unit_of(runner, pid: int) -> str:
     return m[-1] if m else "-"
 
 
-def _service_ports(runner, sudo, name, cache, unread, seen=()):
+def _fw(runner, key, **params):
+    """firewall-cmd を読む。一般ユーザーで読めなければ sudo -n で読み直す(Q-2。読むだけモードでは付かない)。"""
+    r = runner.read(key, **params)
+    if r.code != 0 and r.note != "missing" and runner.use_sudo:
+        r = runner.read(key, sudo=True, **params)
+    return r
+
+
+def _service_ports(runner, name, cache, unread, seen=()):
     """サービスをポートに展開する。includes も辿る。読めなければ None。"""
     if name not in cache:
-        r = runner.read("fw_service", sudo=sudo, service=name)
+        r = _fw(runner, "fw_service", service=name)
         if r.code != 0:
             unread.append(f"サービス {name} の中身を読めませんでした")
             cache[name] = None
@@ -189,18 +197,18 @@ def _service_ports(runner, sudo, name, cache, unread, seen=()):
             ports = [p for p in ports if p]
             for inc in vals.get("includes", "").split():
                 if inc not in seen:
-                    ports += _service_ports(runner, sudo, inc, cache, unread, (*seen, name)) or []
+                    ports += _service_ports(runner, inc, cache, unread, (*seen, name)) or []
             cache[name] = tuple(ports)
     return cache[name]
 
 
-def _load_zone(runner, sudo, name, ifaces, cache, unread):
-    rt = runner.read("fw_zone", sudo=sudo, zone=name)
+def _load_zone(runner, name, ifaces, cache, unread):
+    rt = _fw(runner, "fw_zone", zone=name)
     if rt.code != 0:
         return None
     vals, rich, bad = parse_list_all(rt.out)
     unread += bad
-    pm = runner.read("fw_perm", sudo=sudo, zone=name)
+    pm = _fw(runner, "fw_perm", zone=name)
     if pm.code == 0:
         pvals, _, bad = parse_list_all(pm.out)
         unread += bad
@@ -212,7 +220,7 @@ def _load_zone(runner, sudo, name, ifaces, cache, unread):
         now, later = vals.get(key, "").split(), pvals.get(key, "").split()
         for item in dict.fromkeys(now + later):
             if kind == "service":
-                ports = _service_ports(runner, sudo, item, cache, unread)
+                ports = _service_ports(runner, item, cache, unread)
             else:
                 p = parse_port(item)
                 if p is None:
@@ -225,41 +233,41 @@ def _load_zone(runner, sudo, name, ifaces, cache, unread):
 def load(runner, ignore_unused=("dhcpv6-client",)) -> View:
     v = View()
     r = runner.read("ss", sudo=True)
-    if r.code == 0:
+    expired = r.note == "sudo"
+    if expired:  # プロセス名は出なくなるが、待ち受けの行は sudo なしでも読める
+        r = runner.read("ss")
+    r_ss_ok = r.code == 0
+    if r_ss_ok:
         v.listens, bad = parse_ss(r.out)
         v.unread += bad
         v.ss_ok = not bad
     else:
-        v.ss_note = "待ち受けを読めませんでした(ss)" + ("。sudo が切れました" if r.note == "sudo" else "")
-    unknown = "不明(sudo が切れました)" if r.note == "sudo" else "不明(権限不足)"
+        v.ss_note = "待ち受けを読めませんでした(ss)。「開けているのに使っていない」は出しません"
+    unknown = "不明(sudo が切れました)" if expired else "不明(権限不足)"
     for li in v.listens:
         if li.pid is None:
             li.who = li.unit = unknown
         else:
             li.unit = _unit_of(runner, li.pid)
 
-    sudo = False
-    r = runner.read("fw_state")
+    r = _fw(runner, "fw_state")
     if r.note == "missing":
         v.fw = "missing"
     else:
-        # 一般ユーザーで読めなければ sudo -n で読み直す(Q-2)
-        if r.text.strip() not in ("running", "not running") and runner.use_sudo:
-            sudo = True
-            r = runner.read("fw_state", sudo=True)
         state = r.text.strip()
         v.fw = state if state in ("running", "not running") else "unknown"
     if v.fw == "running":
-        r = runner.read("fw_zones", sudo=sudo)
+        r = _fw(runner, "fw_zones")
         names, bad = parse_active_zones(r.out) if r.code == 0 else ({}, [])
         v.unread += bad
         cache = {}
-        zones = [_load_zone(runner, sudo, n, i, cache, v.unread) for n, i in names.items()]
+        zones = [_load_zone(runner, n, i, cache, v.unread) for n, i in names.items()]
         if r.code != 0 or None in zones:
             v.fw = "unknown"  # ゾーンを読めない。P6 と同じ扱いにする
         else:
             v.zones = zones
-    v.unused = judge(v.listens, v.zones, v.fw == "running", ignore_unused)
+    unused = judge(v.listens, v.zones, v.fw == "running", ignore_unused)
+    v.unused = unused if r_ss_ok else []  # 待ち受けを読めていないのに「使っていない」とは言えない
     return v
 
 
