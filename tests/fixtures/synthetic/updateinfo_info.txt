@@ -1,0 +1,17 @@
+===============================================================================
+  Important: kernel security update
+===============================================================================
+  Update ID: ALSA-2026:1001
+       Type: security
+    Updated: 2026-11-20 00:00:00
+Description: (synthetic)
+   Severity: Important
+
+===============================================================================
+  Moderate: openssl security update
+===============================================================================
+  Update ID: ALSA-2026:1002
+       Type: security
+    Updated: 2026-11-21 00:00:00
+Description: (synthetic)
+   Severity: Moderate
