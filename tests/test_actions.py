@@ -35,6 +35,16 @@ class Allowlist(unittest.TestCase):
         self.assertEqual(runner.build("op6_permanent", True, zone="public", port="18999", proto="tcp"),
                          ["sudo", "-n", "firewall-cmd", "--permanent", "--zone=public", "--add-port=18999/tcp"])
 
+    def test_package_names_are_checked(self):
+        argv = runner.build("installed", pkgs=["bash.x86_64", "libstdc++.x86_64"])
+        self.assertEqual(argv[:3] + argv[-2:], ["rpm", "-q", "--qf", "bash.x86_64", "libstdc++.x86_64"])
+        self.assertEqual(argv[3], "%{NAME}.%{ARCH} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n")
+        for bad in (["-e"], ["--erase"], ["a b"], ["a;b"]):
+            with self.assertRaises(ValueError):
+                runner.build("installed", pkgs=bad)
+        with self.assertRaises(ValueError):
+            runner.build("op3", pkgs=["bash"])  # ほかのコマンドの後ろには足せない
+
     def test_no_shell_and_subprocess_only_in_runner(self):  # AC-12
         for path in SRC.glob("*.py"):
             text = path.read_text(encoding="utf-8")

@@ -22,6 +22,8 @@ COMMANDS = {
     "needs_services": (("dnf", "needs-restarting", "-s"), "read", 60),
     "uname": (("uname", "-r"), "read", 5),
     "kernels": (("rpm", "-q", "kernel"), "read", 10),
+    # 今の版。後ろにパッケージ名(名前.アーキ)を並べる。出力の形はこちらで決める
+    "installed": (("rpm", "-q", "--qf", "%{{NAME}}.%{{ARCH}} %{{EPOCHNUM}}:%{{VERSION}}-%{{RELEASE}}\\n"), "read", 10),
     "ss": (("ss", "-H", "-tulpn"), "read", 10),
     "fw_state": (("firewall-cmd", "--state"), "read", 10),
     "fw_zones": (("firewall-cmd", "--get-active-zones"), "read", 10),
@@ -48,6 +50,7 @@ _DNF_READS = {"check_update", "updateinfo_list", "updateinfo_info", "needs_reboo
 
 # 引数に入れてよい形。先頭に - を許さない(オプションに化けさせない)
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*\Z")
+_PKG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 _CHECK = {
     "zone": _NAME,
     "service": _NAME,
@@ -57,7 +60,7 @@ _CHECK = {
 }
 
 
-def build(key: str, sudo: bool = False, **params) -> list[str]:
+def build(key: str, sudo: bool = False, pkgs=(), **params) -> list[str]:
     """許可リストから argv を作る。リストに無いキー・形の合わない引数は例外。"""
     template = COMMANDS[key][0]
     for k, v in params.items():
@@ -67,7 +70,9 @@ def build(key: str, sudo: bool = False, **params) -> list[str]:
         lo, _, hi = str(params["port"]).partition("-")
         if not 1 <= int(lo) <= int(hi or lo) <= 65535:
             raise ValueError(f"ポート番号は 1〜65535: {params['port']!r}")
-    return (["sudo", "-n"] if sudo else []) + [t.format(**params) for t in template]
+    if pkgs and key != "installed" or not all(_PKG.match(p) for p in pkgs):
+        raise ValueError("パッケージ名の形が違います")
+    return (["sudo", "-n"] if sudo else []) + [t.format(**params) for t in template] + list(pkgs)
 
 
 @dataclass
@@ -90,11 +95,11 @@ class Runner:
         self.use_sudo = use_sudo and not fixtures
         self.dnf_timeout = dnf_timeout
 
-    def read(self, key: str, sudo: bool = False, **params) -> Result:
+    def read(self, key: str, sudo: bool = False, pkgs=(), **params) -> Result:
         """読むコマンド。sudo=True でも、読むだけモードでは sudo を付けない。"""
         if COMMANDS[key][1] != "read":
             raise ValueError(f"読むコマンドではありません: {key}")
-        argv = build(key, sudo and self.use_sudo, **params)
+        argv = build(key, sudo and self.use_sudo, pkgs, **params)
         if self.fixtures:
             return self._fixture(argv, "_".join([key, *map(str, params.values())]))
         timeout = self.dnf_timeout if key in _DNF_READS else COMMANDS[key][2]

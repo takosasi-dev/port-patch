@@ -28,7 +28,7 @@ class Update:
     kind: str = "なし"
     severity: str = "-"
     advisories: list = field(default_factory=list)  # [(ID, 種別, 重要度)]
-    current: str = "-"  # §9.3 の許可リストに今の版を取るコマンドが無いので、出せない
+    current: str = "-"  # rpm -q で取る。取れなければ - のまま
 
 
 @dataclass
@@ -155,6 +155,20 @@ def _version_key(s: str) -> list:
     return [(0, int(x)) if x.isdigit() else (1, x) for x in re.findall(r"\d+|[A-Za-z]+", s)]
 
 
+def parse_installed(text: str) -> tuple[dict, list]:
+    """`名前.アーキ エポック:版-リリース` の行を読む。同じ名前が複数あれば(カーネルなど)一番新しい版。"""
+    cur, unread = {}, []
+    for line in text.splitlines():
+        tok = line.split()
+        if len(tok) == 2 and "." in tok[0] and ":" in tok[1]:
+            ver = tok[1].removeprefix("0:")
+            if tok[0] not in cur or _version_key(ver) > _version_key(cur[tok[0]]):
+                cur[tok[0]] = ver
+        elif tok and not line.rstrip().endswith("is not installed"):
+            unread.append(line)
+    return cur, unread
+
+
 def latest_kernel(text: str) -> str:
     vers = [l.strip().removeprefix("kernel-") for l in text.splitlines() if l.startswith("kernel-")]
     return max(vers, key=_version_key) if vers else "不明"
@@ -181,6 +195,14 @@ def load(runner) -> View:
     v.cache_min = parse_cache_age(r.text)
     if r.code == 100:
         v.updates, v.unread = parse_check_update(r.out)
+        r = runner.read("installed", pkgs=[f"{u.name}.{u.arch}" for u in v.updates])
+        if r.note:  # 入っていないパッケージがあると終了コードは 0 以外になるので、コードでは見ない
+            v.unread.append("入っている版を読めませんでした(rpm)")
+        else:
+            cur, bad = parse_installed(r.out)
+            v.unread += bad
+            for u in v.updates:
+                u.current = cur.get(f"{u.name}.{u.arch}", "-")
         li = runner.read("updateinfo_list")
         if li.code == 0:
             advs, bad = parse_updateinfo_list(li.out)

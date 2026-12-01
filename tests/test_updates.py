@@ -56,6 +56,21 @@ class Parse(unittest.TestCase):
                       updates.detail_lines(kernel, v))
 
 
+class Installed(unittest.TestCase):
+    def test_current_versions(self):
+        cur = {u.name: u.current for u in updates.load(Runner(FIX)).updates}
+        self.assertEqual(cur["bash"], "5.1.8-6.el9_1")  # エポック 0 は出さない
+        self.assertEqual(cur["openssl-libs"], "1:3.2.2-6.el9_5")
+        self.assertEqual(cur["kernel"], "5.14.0-570.12.1.el9_6")  # 複数あれば一番新しい版
+        self.assertEqual(cur["python3-some-very-long-package-name-for-wrapping"], "-")  # 入っていない
+
+    def test_unreadable_and_missing(self):
+        self.assertEqual(updates.parse_installed("a.noarch 0:1-1\nwhat is this\n"), ({"a.noarch": "1-1"}, ["what is this"]))
+        v = updates.load(Runner(fixture_copy(installed__txt=None)))
+        self.assertEqual({u.current for u in v.updates}, {"-"})
+        self.assertEqual(v.unread, ["入っている版を読めませんでした(rpm)"])
+
+
 class U1(unittest.TestCase):
     def test_age(self):
         age = updates.parse_cache_age
